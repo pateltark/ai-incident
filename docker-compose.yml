@@ -1,0 +1,117 @@
+name: ai-incident
+
+x-app: &app
+  image: ghcr.io/pateltark/ai-incident-backend:${TAG:-latest}
+  build:
+    context: .
+    dockerfile: Dockerfile
+  restart: unless-stopped
+  environment: &app-env
+    DB_HOST: postgres
+    DB_PORT: "5432"
+    DB_NAME: ${DB_NAME:-ai_incident}
+    DB_USER: ${DB_USER:-postgres}
+    DB_PASSWORD: ${DB_PASSWORD:?set DB_PASSWORD in .env}
+    CH_HOST: clickhouse
+    CH_PORT: "8123"
+    CH_USER: ${CH_USER:-default}
+    CH_PASSWORD: ${CH_PASSWORD:?set CH_PASSWORD in .env}
+    CH_DATABASE: ${CH_DATABASE:-incident_copilot}
+    GROQ_API_KEY: ${GROQ_API_KEY:?set GROQ_API_KEY in .env}
+    LOCAL_LOG_FILE: /data/app.log
+
+services:
+  postgres:
+    image: pgvector/pgvector:pg16          # Postgres + the pgvector extension
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${DB_USER:-postgres}
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?set DB_PASSWORD in .env}
+      POSTGRES_DB: ${DB_NAME:-ai_incident}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    # Not published by default (your own local Postgres probably owns 5432).
+    # To inspect it from DBeaver, uncomment:
+    # ports: ["127.0.0.1:5433:5432"]
+
+  clickhouse:
+    image: clickhouse/clickhouse-server:24.8
+    restart: unless-stopped
+    environment:
+      CLICKHOUSE_DB: ${CH_DATABASE:-incident_copilot}
+      CLICKHOUSE_USER: ${CH_USER:-default}
+      CLICKHOUSE_PASSWORD: ${CH_PASSWORD:?set CH_PASSWORD in .env}
+      CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: "1"
+    volumes:
+      - chdata:/var/lib/clickhouse
+    ulimits:
+      nofile: { soft: 262144, hard: 262144 }
+    healthcheck:
+      test: ["CMD-SHELL", "wget --spider -q http://localhost:8123/ping || exit 1"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    # ports: ["127.0.0.1:8123:8123"]
+
+  # one-shot: creates Postgres tables + pgvector + the ClickHouse table, then exits
+  init:
+    <<: *app
+    restart: "no"
+    command: ["python", "docker_init.py"]
+    depends_on:
+      postgres:   { condition: service_healthy }
+      clickhouse: { condition: service_healthy }
+
+  backend:                                  # FastAPI + log ingest + agent
+    <<: *app
+    volumes:
+      - logs:/data
+    depends_on:
+      init: { condition: service_completed_successfully }
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://localhost:8000/api/health')"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 40s
+
+  watcher:                                  # rule detector (watch.py)
+    <<: *app
+    command: ["python", "watch.py"]
+    stdin_open: true                        # watch.py is an interactive console:
+    tty: true                               # without a TTY input() hits EOF and it exits
+    depends_on:
+      init: { condition: service_completed_successfully }
+
+  frontend:
+    image: ghcr.io/pateltark/ai-incident-frontend:${TAG:-latest}
+    build:
+      context: ./frontend
+    restart: unless-stopped
+    environment:
+      API_TARGET: http://backend:8000
+    ports:
+      - "${FRONTEND_PORT:-5173}:5173"
+    depends_on:
+      backend: { condition: service_healthy }
+
+  # Optional demo traffic: docker compose --profile demo up -d
+  simulator:
+    <<: *app
+    profiles: ["demo"]
+    working_dir: /data                      # the script writes ./app.log
+    command: ["python", "/app/generate_aws_simulator.py"]
+    volumes:
+      - logs:/data
+    depends_on:
+      backend: { condition: service_healthy }
+
+volumes:
+  pgdata:
+  chdata:
+  logs:
