@@ -9,6 +9,10 @@ LOGS live in ClickHouse (incident_copilot.application_logs).
 Postgres keeps only the control plane: services, incidents, metrics,
 change_events, certificates.
 
+Secrets / PII (emails, passwords, API keys, bearer tokens) are removed with
+redact.py before a message is fingerprinted, clustered, embedded, shown or
+written into an incident description.
+
 Rules:
   error_rate           elevated share of ERROR logs vs baseline
   new_error_type       an error fingerprint never seen in the last 24h
@@ -44,6 +48,7 @@ from dotenv import load_dotenv
 from drain_templates import cluster_logs, show_clusters
 from embedder import embed_incident
 from main import handle_incident_opened
+from redact import redact
 from db import (resolve_incident, ch_query, count_recent_pattern_hits,
                 LOG_PATTERN_RULES, METRIC_RULES, SECURITY_RE,
                 SECURITY_MINUTES, SECURITY_MIN_PER_IP)
@@ -65,7 +70,8 @@ _WS_RE = re.compile(r"\s+")
 
 
 def normalize(message: str) -> str:
-    text = message.lower().strip()
+    # redact first, so "user a@x.com" and "user b@x.com" get the SAME fingerprint
+    text = redact(message).lower().strip()
     text = _UUID_RE.sub("<uuid>", text)
     text = _IP_RE.sub("<ip>", text)
     text = _HEX_RE.sub("<hex>", text)
@@ -134,7 +140,7 @@ _SIG_NUM_RE = re.compile(r"(?<![A-Za-z])\d+(?:\.\d+)?")
 
 
 def mask_log(message: str) -> str:
-    text = message.strip()
+    text = redact(message).strip()
     text = _SIG_TS_RE.sub("<TS>", text)
     text = _SIG_UUID_RE.sub("<ID>", text)
     text = _SIG_IP_RE.sub("<IP>", text)
@@ -158,7 +164,8 @@ def build_signature(service_name, error_type, rows, top_n=SIGNATURE_TOP_TEMPLATE
     templates = cluster_logs(service_name, [msg for msg, _ in rows])
     top = templates.most_common(top_n)
 
-    first_raw = next((msg for msg, level in rows if level == "ERROR"), rows[0][0]).strip()
+    # the first raw error line is stored and embedded, so it must be redacted
+    first_raw = redact(next((msg for msg, level in rows if level == "ERROR"), rows[0][0]).strip())
     if len(first_raw) > FIRST_ERROR_MAX_CHARS:
         first_raw = first_raw[:FIRST_ERROR_MAX_CHARS] + "..."
 
@@ -651,6 +658,10 @@ def try_open_incident(conn, service_id, service_name, rule, fp, title, descripti
     if recent_incident_exists(conn, service_id, fp, minutes=15):
         return None  # Suppress duplicate alert/incident
 
+    # last line of defence: whatever the caller passed, nothing sensitive is stored
+    title = redact(title)
+    description = redact(description)
+
     severity = SEVERITY_BY_RULE.get(rule, "medium")
     with conn.cursor() as cur:
         cur.execute(OPEN_INCIDENT_SQL, (service_id, rule, fp, title, description, severity))
@@ -782,7 +793,7 @@ def check_service(conn, service_id, service_name, quiet_if_nothing=True):
         try_open_incident(
             conn, service_id, service_name, "new_error_type", hit["fingerprint"],
             f"New error type in {service_name}",
-            f'"{hit["message"]}" occurred {hit["count"]} times in the last '
+            f'"{redact(hit["message"])}" occurred {hit["count"]} times in the last '
             f"{NEW_ERROR_TYPE_RECENT_MINUTES} minutes, not seen in the prior {NEW_ERROR_TYPE_HISTORY_HOURS}h.",
         )
 
@@ -819,7 +830,7 @@ def check_service(conn, service_id, service_name, quiet_if_nothing=True):
                 conn, service_id, service_name, rule,
                 fingerprint(f"{rule}:{service_name}"),
                 f"{rule.replace('_', ' ').capitalize()} in {service_name}",
-                f'{count} matching logs in the last {cfg["minutes"]} minutes. Example: "{sample}"',
+                f'{count} matching logs in the last {cfg["minutes"]} minutes. Example: "{redact(sample)}"',
             )
 
     if check_extra_rules(conn, service_id, service_name):
@@ -912,10 +923,13 @@ def monitor_application_logs(poll_interval=5.0):
                         continue
                     service_checkpoints[service_id] = ts_aware
 
-                    print(f"[LIVE LOG] {ts} [{service_name}] {level}: {message}")
+                    # redact once; everything below (print, rule match,
+                    # fingerprint, incident description) uses the safe copy
+                    clean_message = redact(message)
+
+                    print(f"[LIVE LOG] {ts} [{service_name}] {level}: {clean_message}")
 
                     if level in ERROR_LEVELS:
-                        clean_message = message
                         matched_rule = "new_error_type"
 
                         for rule, cfg in LOG_PATTERN_RULES.items():
@@ -1069,6 +1083,7 @@ Commands:
   services                            list known services
   fp <message...>                     show fingerprint normalization/hash
   mask <message...>                   show old regex masking
+  redact <message...>                 show what redaction does to a message
   help                                show this again
   quit / exit                         stop
 """
@@ -1173,7 +1188,7 @@ def cmd_logs(conn, service_name, n=10):
         print("  (no logs yet for this service)")
         return
     for ts, level, msg, latency in reversed(rows):
-        print(f"  {ts}  {level:<5}  {msg}  ({latency}ms)")
+        print(f"  {ts}  {level:<5}  {redact(msg)}  ({latency}ms)")
 
 
 def cmd_services(conn):
@@ -1274,6 +1289,12 @@ def repl():
                     print("  usage: mask <message...>")
                     continue
                 print(f"  masked: {mask_log(' '.join(rest))}")
+
+            elif cmd == "redact":
+                if not rest:
+                    print("  usage: redact <message...>")
+                    continue
+                print(f"  redacted: {redact(' '.join(rest))}")
 
             else:
                 print(f"  unknown command '{cmd}' - type 'help'")

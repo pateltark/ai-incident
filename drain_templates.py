@@ -4,13 +4,15 @@ drain_templates.py
 All Drain3 code lives here. console.py only calls cluster_logs().
 
 What it does:
-    raw log messages  ->  Drain3 clusters  ->  Counter({template: count})
+    raw log messages  ->  redact secrets / PII  ->  Drain3 clusters  ->  Counter({template: count})
 
     "Payment failed for user 8841 txn_8f3a9c01d2"   ┐
     "Payment failed for user 1203 txn_77ab12cd90"   ├─> "Payment failed for user <NUM> txn_<ID>"  (x2)
     "Timeout connecting to payment-db after 5003ms" ──> "Timeout connecting to payment-db after <NUM>ms"  (x1)
 
-The raw logs are NOT changed or deleted. They stay in application_logs.
+The raw logs are NOT changed or deleted by this file. Secrets and emails are
+removed from the text BEFORE Drain sees it (see redact.py), so they can never
+end up inside a stored template.
 
 Setup:
     pip install drain3
@@ -23,6 +25,8 @@ from collections import Counter
 from drain3 import TemplateMiner
 from drain3.masking import MaskingInstruction
 from drain3.template_miner_config import TemplateMinerConfig
+
+from redact import redact
 
 # ---------------------------------------------------------------------------
 # Settings
@@ -37,6 +41,7 @@ DRAIN_MAX_CLUSTERS = 1000 # memory cap per service
 # has to find the unknown variable parts, which it turns into <*>.
 # Order matters: timestamps/uuids/ips first, plain numbers last.
 # Look-arounds (not \b) so ids glued to '_' or '=' still match (txn_8f3a..., id=a81f...).
+# Secrets / emails are handled earlier by redact.py (<EMAIL>, <SECRET>, <TOKEN>, ...).
 _MASKING_RULES = [
     (r"\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?", "TS"),
     (r"(?<![0-9A-Za-z])[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}(?![0-9A-Za-z])", "ID"),
@@ -87,11 +92,14 @@ def cluster_logs(service_name, messages):
     messages: list of raw log message strings (e.g. the incident window).
     Returns a Counter({template: how many of these messages matched it}).
 
-    Two passes, because the first log of a new cluster comes back as raw text
-    and only becomes '<*>' when similar logs arrive later:
+    Secrets and emails are removed first (redact), then two passes, because the
+    first log of a new cluster comes back as raw text and only becomes '<*>'
+    when similar logs arrive later:
       1. learn : feed every message to Drain (builds / updates the templates)
       2. count : look every message up again against the FINAL templates
     """
+    messages = [redact(m) for m in messages]   # never let secrets reach a template
+
     miner = get_miner(service_name)
 
     for msg in messages:                       # pass 1: learn

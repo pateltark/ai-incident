@@ -2,9 +2,6 @@ name: ai-incident
 
 x-app: &app
   image: ghcr.io/pateltark/ai-incident-backend:${TAG:-latest}
-  build:
-    context: .
-    dockerfile: Dockerfile
   restart: unless-stopped
   environment: &app-env
     DB_HOST: postgres
@@ -69,6 +66,9 @@ services:
 
   backend:                                  # FastAPI + log ingest + agent
     <<: *app
+    build:                                  # the ONLY place the backend image is built
+      context: .
+      dockerfile: Dockerfile
     volumes:
       - logs:/data
     depends_on:
