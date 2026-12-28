@@ -1,10 +1,9 @@
 name: ai-incident
 
+# All backend-image services (init, backend, watcher, cloudwatch, simulator) share ONE image.
+# It is built only once, by the `backend` service below; the others just reuse the tag.
 x-app: &app
   image: ghcr.io/pateltark/ai-incident-backend:${TAG:-latest}
-  build:
-    context: .
-    dockerfile: Dockerfile
   restart: unless-stopped
   environment: &app-env
     DB_HOST: postgres
@@ -21,8 +20,9 @@ x-app: &app
     LOCAL_LOG_FILE: /data/app.log
 
 services:
+  
   postgres:
-    image: pgvector/pgvector:pg16          # Postgres + the pgvector extension
+    image: pgvector/pgvector:pg16
     restart: unless-stopped
     environment:
       POSTGRES_USER: ${DB_USER:-postgres}
@@ -30,14 +30,14 @@ services:
       POSTGRES_DB: ${DB_NAME:-ai_incident}
     volumes:
       - pgdata:/var/lib/postgresql/data
+    ports:
+      - "127.0.0.1:55432:5432"
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
       interval: 5s
       timeout: 5s
       retries: 20
-    # Not published by default (your own local Postgres probably owns 5432).
-    # To inspect it from DBeaver, uncomment:
-    # ports: ["127.0.0.1:5433:5432"]
+
 
   clickhouse:
     image: clickhouse/clickhouse-server:24.8
@@ -67,8 +67,11 @@ services:
       postgres:   { condition: service_healthy }
       clickhouse: { condition: service_healthy }
 
-  backend:                                  # FastAPI + log ingest + agent
+  backend:                                  # FastAPI + log ingest + agent  (the ONLY service that builds)
     <<: *app
+    build:
+      context: .
+      dockerfile: Dockerfile
     volumes:
       - logs:/data
     depends_on:
@@ -88,6 +91,28 @@ services:
     depends_on:
       init: { condition: service_completed_successfully }
 
+  # Pulls logs from the USER'S OWN CloudWatch (read-only) and appends them to /data/app.log,
+  # which the backend ingests. Enable with COMPOSE_PROFILES=cloudwatch in .env
+  cloudwatch:
+    <<: *app
+    profiles: ["cloudwatch"]
+    command: ["python", "cloudwatch_watcher.py"]
+    environment:
+      <<: *app-env                          # re-include: a YAML merge replaces the whole environment block
+      AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID:-}          # leave blank when using an EC2 instance role
+      AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY:-}
+      AWS_DEFAULT_REGION: ${AWS_DEFAULT_REGION:?set AWS_DEFAULT_REGION in .env}
+      CW_LOG_GROUPS: ${CW_LOG_GROUPS:-}     # comma-separated; empty + empty prefix = ALL groups in the region
+      CW_LOG_PREFIX: ${CW_LOG_PREFIX:-}
+      CW_FILTER_PATTERN: ${CW_FILTER_PATTERN:-}
+      POLL_SECONDS: ${POLL_SECONDS:-5}
+      LOOKBACK_MINUTES: ${LOOKBACK_MINUTES:-5}
+      LOG_FILE: /data/app.log
+    volumes:
+      - logs:/data
+    depends_on:
+      init: { condition: service_completed_successfully }
+
   frontend:
     image: ghcr.io/pateltark/ai-incident-frontend:${TAG:-latest}
     build:
@@ -100,7 +125,7 @@ services:
     depends_on:
       backend: { condition: service_healthy }
 
-  # Optional demo traffic: docker compose --profile demo up -d
+  # Optional demo traffic: COMPOSE_PROFILES=demo  (don't combine with the cloudwatch profile)
   simulator:
     <<: *app
     profiles: ["demo"]
