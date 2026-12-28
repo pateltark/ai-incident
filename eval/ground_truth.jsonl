@@ -1,0 +1,5 @@
+{"service": "inventory", "fault_type": "queue_backlog", "start": "2026-12-05T09:56:18.699423+00:00"}
+{"service": "inventory", "fault_type": "queue_backlog", "start": "2026-12-05T09:57:38.072159+00:00"}
+{"service": "inventory", "fault_type": "dependency_failure", "start": "2026-12-05T09:58:44.237758+00:00"}
+{"service": "auth", "fault_type": "resource_exhaustion", "start": "2026-12-05T09:59:49.472139+00:00"}
+{"service": "inventory", "fault_type": "queue_backlog", "start": "2026-12-05T10:19:12.573362+00:00"}

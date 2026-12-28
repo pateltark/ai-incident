@@ -309,7 +309,28 @@ def connect():
     return conn
 
 
-KNOWN_SERVICES = ["checkout", "payment", "auth", "inventory"]
+KNOWN_SERVICES = [
+    "auth",
+    "checkout",
+    "payment",
+    "inventory",
+    "user",
+    "order",
+    "product",
+    "cart",
+    "shipping",
+    "notification",
+    "search",
+    "recommendation",
+    "billing",
+    "api-gateway",
+    "profile",
+    "analytics",
+    "reporting",
+    "media",
+    "fraud-detection",
+    "subscription",
+]
 
 
 def ensure_schema(conn):
@@ -633,7 +654,7 @@ def register_on_incident_opened(callback):
     INCIDENT_OPENED_CALLBACKS.append(callback)
 
 
-def recent_incident_exists(conn, service_id, fp, minutes=15):
+def recent_incident_exists(conn, service_id, fp, minutes=1):
     with conn.cursor() as cur:
         cur.execute(
             """

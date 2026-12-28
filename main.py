@@ -76,6 +76,15 @@ class InvestigationState(BaseModel):
     confidence: Optional[str] = None
 
 
+
+class InvestigationOutput(BaseModel):
+    symptoms: str = Field(min_length=5, max_length=1000)
+    root_cause: str = Field(min_length=5, max_length=2000)
+    solution: str = Field(min_length=5, max_length=2000)
+    evidence: str = Field(min_length=5, max_length=3000)
+    confidence: Literal["HIGH", "MEDIUM", "LOW"]
+
+
 # First node: fetches evidence for ANY rule (db.fetch_evidence routes by rule)
 def find_log(state: InvestigationState) -> dict:
     incident = {
