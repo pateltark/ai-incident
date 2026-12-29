@@ -669,7 +669,7 @@ def recent_incident_exists(conn, service_id, fp, minutes=1):
 
 
 def try_open_incident(conn, service_id, service_name, rule, fp, title, description):
-    if recent_incident_exists(conn, service_id, fp, minutes=15):
+    if recent_incident_exists(conn, service_id, fp, minutes=1):
         return None  # Suppress duplicate alert/incident
 
     severity = SEVERITY_BY_RULE.get(rule, "medium")

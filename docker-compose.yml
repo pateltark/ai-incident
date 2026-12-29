@@ -3,7 +3,7 @@ name: ai-incident
 # All backend-image services (init, backend, watcher, cloudwatch, simulator) share ONE image.
 # It is built only once, by the `backend` service below; the others just reuse the tag.
 x-app: &app
-  image: ghcr.io/pateltark/ai-incident-backend:${TAG:-latest}
+  image: tark910/ai-incident:backend
   restart: unless-stopped
   environment: &app-env
     DB_HOST: postgres
@@ -20,7 +20,6 @@ x-app: &app
     LOCAL_LOG_FILE: /data/app.log
 
 services:
-  
   postgres:
     image: pgvector/pgvector:pg16
     restart: unless-stopped
@@ -37,7 +36,6 @@ services:
       interval: 5s
       timeout: 5s
       retries: 20
-
 
   clickhouse:
     image: clickhouse/clickhouse-server:24.8
@@ -116,7 +114,7 @@ services:
       init: { condition: service_completed_successfully }
 
   frontend:
-    image: ghcr.io/pateltark/ai-incident-frontend:${TAG:-latest}
+    image: tark910/ai-incident:frontend
     build:
       context: ./frontend
     restart: unless-stopped
